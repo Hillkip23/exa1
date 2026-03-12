@@ -1,0 +1,398 @@
+import { useState, useRef, useEffect } from "react";
+
+const CARD = {
+  id: "C-1",
+  title: "Itô–Doeblin: Finding dY = d[f(X_t)]",
+  tag: "Itô Calculus",
+  given: "dX = μX dt + σX dW (GBM). Find dY for Y = f(X).",
+  steps: [
+    { n: "1", text: "Identify: a = μX_t (drift),  b = σX_t (diffusion)", label: "read off SDE", hl: null },
+    { n: "2", text: "Compute: f′(x), f″(x),  ∂f/∂t = 0  (if time-independent)", label: "3 derivatives", hl: null },
+    { n: "3", text: "Itô formula:\n  dY = [∂f/∂t + a·f′ + ½b²·f″] dt + b·f′ dW", label: "THE formula", hl: "purple" },
+    { n: "4", text: "Substitute a, b, f′, f″. Simplify. Express in terms of Y_t if possible.", label: "algebra", hl: null },
+    { n: "5", text: "State: drift = [·],  diffusion = [·]. Name the resulting process.", label: "conclude", hl: "green" },
+  ],
+  examples: [
+    { fn: "Y = √X",  result: "dY = (½μ − σ²/8)Y dt + ½σY dW", type: "GBM(½μ−σ²/8, ½σ)" },
+    { fn: "Z = 1/X", result: "dZ = (σ²−μ)Z dt − σZ dW",        type: "GBM(σ²−μ, −σ)" },
+    { fn: "Y = ln X",result: "dY = (μ − σ²/2) dt + σ dW",      type: "Generalized BM (const. coefs)" },
+    { fn: "Y = X²",  result: "dY = (2μ+σ²)Y dt + 2σ√Y dW",    type: "GBM(2μ+σ², 2σ) in Y" },
+  ],
+  trap: "Forgetting ½b²f″ dt — this IS Itô's lemma. Without it you have classical calculus.",
+  prompts: [
+    "Walk through Y = √X step by step",
+    "Derive dZ for Z = 1/X",
+    "Why does ln X give constant coefficients?",
+    "Apply Itô to Y = X²",
+    "What is the ½b²f″ term intuitively?",
+    "Is Y = e^{σW_t} a GBM?",
+  ],
+};
+
+const SYSTEM = `You are an expert tutor for MATH 6203 Stochastic Calculus for Finance. The student is studying Card C-1: Itô–Doeblin formula — finding dY = d[f(X_t)] where X follows GBM dX = μX dt + σX dW.
+
+The 5-step algorithm:
+1. Identify a=μX (drift), b=σX (diffusion)
+2. Compute f′, f″, ∂f/∂t
+3. Apply: dY = [∂f/∂t + a·f′ + ½b²·f″]dt + b·f′ dW
+4. Substitute and simplify
+5. Identify drift and diffusion of result; name the process
+
+Key examples to know:
+- Y=√X: f′=½x^{-1/2}, f″=−¼x^{-3/2} → dY=(½μ−σ²/8)Y dt+½σY dW (GBM)
+- Z=1/X: f′=−x^{-2}, f″=2x^{-3} → dZ=(σ²−μ)Z dt−σZ dW (GBM)  
+- Y=lnX: f′=1/x, f″=−1/x² → dY=(μ−σ²/2)dt+σdW (Generalized BM, constant coefs)
+
+Critical: The ½b²f″ dt term is the entire Itô correction. It comes from (dW)²=dt in Taylor expansion. Without it you get classical calculus (wrong).
+
+Be concise. Number every derivation step. Use plain text for math. Focus on exam technique — 8 pts per derivation question.`;
+
+const HL = {
+  purple: { bg: "#f5effe", accent: "#5a2d82" },
+  green:  { bg: "#edf7f2", accent: "#1a5c38" },
+  amber:  { bg: "#fdf6e3", accent: "#8a5a00" },
+  blue:   { bg: "#edf3fc", accent: "#1f4e8c" },
+  red:    { bg: "#fdf0ed", accent: "#b33a2a" },
+};
+
+function MsgText({ text }) {
+  const lines = text.split("\n");
+  return (
+    <>
+      {lines.map((line, i) => {
+        const parts = line.split(/\*\*(.*?)\*\*/g);
+        return (
+          <span key={i}>
+            {parts.map((p, j) =>
+              j % 2 === 1
+                ? <strong key={j} style={{ color: "#fff" }}>{p}</strong>
+                : p.split(/`([^`]+)`/g).map((s, k) =>
+                    k % 2 === 1
+                      ? <code key={k} style={{ fontFamily: "monospace", fontSize: 11, color: "#38bdf8", background: "rgba(56,189,248,0.1)", padding: "0 3px" }}>{s}</code>
+                      : s
+                  )
+            )}
+            {i < lines.length - 1 && <br />}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+export default function App() {
+  const [messages, setMessages] = useState([
+    { role: "ai", text: "Ready on **C-1: Itô–Doeblin**. Ask me to walk through any derivation step-by-step, work a specific example, or explain the intuition behind the ½b²f″ correction." }
+  ]);
+  const [history, setHistory]   = useState([]);
+  const [input, setInput]       = useState("");
+  const [loading, setLoading]   = useState(false);
+  const [activeEx, setActiveEx] = useState(null);
+  const endRef  = useRef(null);
+  const inputRef = useRef(null);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, loading]);
+
+  const send = async (override) => {
+    const text = override ?? input.trim();
+    if (!text || loading) return;
+    setInput("");
+    setLoading(true);
+    setMessages(m => [...m, { role: "user", text }]);
+    const next = [...history, { role: "user", content: text }];
+    setHistory(next);
+    try {
+      const res  = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, system: SYSTEM, messages: next }),
+      });
+      const data = await res.json();
+      const reply = data.content?.[0]?.text ?? "Could not generate a response.";
+      setHistory(h => [...h, { role: "assistant", content: reply }]);
+      setMessages(m => [...m, { role: "ai", text: reply }]);
+    } catch {
+      setMessages(m => [...m, { role: "ai", text: "Connection error — please try again." }]);
+    }
+    setLoading(false);
+    setTimeout(() => inputRef.current?.focus(), 50);
+  };
+
+  const clearChat = () => {
+    setMessages([{ role: "ai", text: "Chat cleared. Ask me anything about **C-1: Itô–Doeblin**." }]);
+    setHistory([]);
+  };
+
+  return (
+    <div style={{
+      fontFamily: "'Georgia', serif",
+      background: "#1a1410",
+      minHeight: "100vh",
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: 0,
+    }}>
+      <style>{`
+        @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}
+        @keyframes bounce{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-6px)}}
+        @keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+        * { box-sizing: border-box; }
+        ::-webkit-scrollbar{width:4px}
+        ::-webkit-scrollbar-thumb{background:#2a2420;border-radius:2px}
+        textarea:focus, input:focus { outline: none !important; }
+      `}</style>
+
+      {/* ══════════════ LEFT: CHEAT SHEET ══════════════ */}
+      <div style={{
+        background: "#fdfaf5",
+        borderRight: "2px solid #1c1712",
+        overflowY: "auto",
+        maxHeight: "100vh",
+      }}>
+        {/* card header */}
+        <div style={{
+          background: "#3d3529",
+          padding: "16px 22px 14px",
+          borderBottom: "2px solid #1c1712",
+          position: "sticky", top: 0, zIndex: 10,
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+            <span style={{ fontFamily: "monospace", fontSize: 10, color: "#9c8f7a", letterSpacing: "0.1em" }}>C-1</span>
+            <span style={{
+              fontFamily: "monospace", fontSize: 8, letterSpacing: "0.12em",
+              textTransform: "uppercase", padding: "2px 7px", borderRadius: 2,
+              background: "#f5effe", color: "#5a2d82",
+            }}>Itô Calculus</span>
+            <span style={{ marginLeft: "auto", fontFamily: "monospace", fontSize: 9, color: "#6b5f4e", letterSpacing: "0.08em" }}>8 pts · Section C</span>
+          </div>
+          <div style={{ fontFamily: "'Georgia', serif", fontSize: 18, fontWeight: 700, color: "#fdfaf5", lineHeight: 1.2 }}>
+            Itô–Doeblin: Finding <em>dY = d[f(X<sub>t</sub>)]</em>
+          </div>
+        </div>
+
+        <div style={{ padding: "20px 22px 32px" }}>
+
+          {/* given */}
+          <div style={{
+            background: "#f7f3ec", border: "1px solid #ddd4c0",
+            borderLeft: "3px solid #3d3529",
+            padding: "9px 14px", marginBottom: 18,
+            fontSize: 12.5, lineHeight: 1.7,
+          }}>
+            <div style={{ fontFamily: "monospace", fontSize: 8, letterSpacing: "0.18em", textTransform: "uppercase", color: "#9c8f7a", marginBottom: 3 }}>Template</div>
+            {CARD.given}
+          </div>
+
+          {/* steps */}
+          <div style={{ border: "1px solid #ddd4c0", marginBottom: 18 }}>
+            {CARD.steps.map((s, i) => {
+              const c = s.hl ? HL[s.hl] : null;
+              return (
+                <div key={i} style={{
+                  display: "grid", gridTemplateColumns: "30px 1fr auto",
+                  gap: "0 10px", padding: "8px 10px",
+                  borderBottom: i < CARD.steps.length - 1 ? "1px solid #ddd4c0" : "none",
+                  background: c ? c.bg : "transparent",
+                }}>
+                  <span style={{ fontFamily: "monospace", fontSize: 11, color: c ? c.accent : "#9c8f7a", textAlign: "right", paddingTop: 2, fontWeight: 600 }}>{s.n}</span>
+                  <span style={{ fontSize: 12.5, color: "#3d3529", whiteSpace: "pre-line", lineHeight: 1.75, fontWeight: s.n === "3" ? 600 : 400 }}>{s.text}</span>
+                  <span style={{ fontSize: 9.5, fontStyle: "italic", color: c ? c.accent : "#9c8f7a", textAlign: "right", whiteSpace: "nowrap", minWidth: 88 }}>{s.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* examples */}
+          <div style={{ marginBottom: 18 }}>
+            <div style={{ fontFamily: "monospace", fontSize: 8.5, letterSpacing: "0.18em", textTransform: "uppercase", color: "#9c8f7a", marginBottom: 8 }}>Worked Examples</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {CARD.examples.map((ex, i) => (
+                <div
+                  key={i}
+                  onClick={() => setActiveEx(activeEx === i ? null : i)}
+                  style={{
+                    border: activeEx === i ? "1px solid #5a2d82" : "1px solid #ddd4c0",
+                    background: activeEx === i ? "#f5effe" : "#fdfaf5",
+                    padding: "8px 12px", cursor: "pointer",
+                    transition: "all 0.15s",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontFamily: "monospace", fontSize: 12, fontWeight: 700, color: activeEx === i ? "#5a2d82" : "#1c1712" }}>{ex.fn}</span>
+                    <span style={{ fontFamily: "monospace", fontSize: 8, color: "#9c8f7a", letterSpacing: "0.1em" }}>{activeEx === i ? "▲ hide" : "▼ show"}</span>
+                  </div>
+                  {activeEx === i && (
+                    <div style={{ marginTop: 8, animation: "fadein 0.15s ease" }}>
+                      <div style={{ fontFamily: "monospace", fontSize: 11.5, color: "#3d3529", lineHeight: 1.8, marginBottom: 4 }}>{ex.result}</div>
+                      <div style={{ fontFamily: "monospace", fontSize: 10, color: "#5a2d82", background: "#ede8fa", padding: "2px 8px", display: "inline-block" }}>{ex.type}</div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* trap */}
+          <div style={{
+            border: "1px solid #b33a2a", borderLeft: "3px solid #b33a2a",
+            background: "#fdf0ed", padding: "9px 13px",
+            fontSize: 12, lineHeight: 1.7, color: "#3d3529",
+          }}>
+            <div style={{ fontFamily: "monospace", fontSize: 8, letterSpacing: "0.15em", textTransform: "uppercase", color: "#b33a2a", marginBottom: 3 }}>⚠ #1 Exam Trap</div>
+            {CARD.trap}
+          </div>
+
+          {/* Itô correction visual */}
+          <div style={{
+            marginTop: 18,
+            border: "1px solid #ddd4c0",
+            background: "#f7f3ec",
+          }}>
+            <div style={{ padding: "8px 14px", borderBottom: "1px solid #ddd4c0", fontFamily: "monospace", fontSize: 8.5, letterSpacing: "0.18em", textTransform: "uppercase", color: "#9c8f7a" }}>
+              Itô Correction: Where Does ½b²f″ Come From?
+            </div>
+            <div style={{ padding: "12px 14px", fontSize: 12, lineHeight: 1.9, color: "#3d3529" }}>
+              Taylor expand f(X_{t+dt}) around X_t:<br />
+              <span style={{ fontFamily: "monospace", fontSize: 11, color: "#5a2d82" }}>f(X+dX) ≈ f + f′·dX + ½f″·(dX)²</span><br />
+              Substitute dX = a dt + b dW:<br />
+              <span style={{ fontFamily: "monospace", fontSize: 11, color: "#5a2d82" }}>(dX)² = b²·(dW)² = b²·dt</span>  ← because <span style={{ fontFamily: "monospace", color: "#b33a2a" }}>(dW)² = dt</span><br />
+              So the <span style={{ fontFamily: "monospace", color: "#5a2d82" }}>½b²f″ dt</span> term is unavoidable and non-zero.
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      {/* ══════════════ RIGHT: AI Q&A ══════════════ */}
+      <div style={{
+        background: "#0f1117",
+        display: "flex", flexDirection: "column",
+        height: "100vh", overflow: "hidden",
+      }}>
+        {/* Q&A header */}
+        <div style={{
+          padding: "14px 20px 12px",
+          borderBottom: "1px solid #1e2535",
+          background: "#141824",
+          flexShrink: 0,
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+            <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#38bdf8", animation: "pulse 2s infinite" }} />
+            <span style={{ fontFamily: "monospace", fontSize: 11, letterSpacing: "0.15em", textTransform: "uppercase", color: "#38bdf8" }}>AI Tutor · C-1</span>
+            <button onClick={clearChat} style={{
+              marginLeft: "auto",
+              fontFamily: "monospace", fontSize: 9, letterSpacing: "0.1em", textTransform: "uppercase",
+              padding: "3px 9px", border: "1px solid #1e2535", background: "none",
+              color: "#4a5568", cursor: "pointer", borderRadius: 2,
+            }}>Clear</button>
+          </div>
+          <div style={{ fontFamily: "monospace", fontSize: 9, color: "#4a5568", letterSpacing: "0.08em" }}>TOPIC</div>
+          <div style={{ fontSize: 12, color: "#c8d4e0", marginTop: 1, fontStyle: "italic" }}>
+            Itô–Doeblin Formula — <span style={{ color: "#38bdf8" }}>dY = [f′a + ½f″b²]dt + f′b dW</span>
+          </div>
+        </div>
+
+        {/* messages */}
+        <div style={{
+          flex: 1, overflowY: "auto",
+          padding: "16px 18px",
+          display: "flex", flexDirection: "column", gap: 14,
+        }}>
+          {messages.map((m, i) => (
+            <div key={i} style={{
+              display: "flex", flexDirection: "column",
+              alignItems: m.role === "user" ? "flex-end" : "flex-start",
+              animation: "fadein 0.2s ease",
+            }}>
+              <span style={{
+                fontFamily: "monospace", fontSize: 8, letterSpacing: "0.15em",
+                textTransform: "uppercase", marginBottom: 3,
+                color: m.role === "user" ? "#fbbf24" : "#4a5568",
+              }}>
+                {m.role === "user" ? "You" : "AI Tutor"}
+              </span>
+              <div style={{
+                fontSize: 12.5, lineHeight: 1.8, color: "#c8d4e0",
+                background: m.role === "user" ? "#1a2035" : "#151d2b",
+                padding: "10px 14px",
+                maxWidth: "95%",
+                borderLeft: m.role === "ai" ? "2px solid #38bdf8" : "none",
+                borderRight: m.role === "user" ? "2px solid #fbbf24" : "none",
+              }}>
+                <MsgText text={m.text} />
+              </div>
+            </div>
+          ))}
+          {loading && (
+            <div style={{ display: "flex", gap: 5, padding: "4px 14px" }}>
+              {[0, 150, 300].map((d, i) => (
+                <div key={i} style={{
+                  width: 6, height: 6, borderRadius: "50%", background: "#38bdf8",
+                  animation: `bounce 0.9s ${d}ms infinite`,
+                }} />
+              ))}
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {/* quick prompts */}
+        <div style={{
+          padding: "10px 18px 8px",
+          borderTop: "1px solid #1e2535",
+          flexShrink: 0,
+        }}>
+          <div style={{ fontFamily: "monospace", fontSize: 8, letterSpacing: "0.12em", textTransform: "uppercase", color: "#4a5568", marginBottom: 7 }}>Quick Prompts</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {CARD.prompts.map((p, i) => {
+              const [hov, setHov] = useState(false);
+              return (
+                <button key={i} onClick={() => send(p)}
+                  onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
+                  style={{
+                    fontFamily: "monospace", fontSize: 10,
+                    padding: "4px 10px",
+                    border: `1px solid ${hov ? "#38bdf8" : "#1e2535"}`,
+                    background: "none", color: hov ? "#38bdf8" : "#4a5568",
+                    cursor: "pointer", borderRadius: 2, transition: "all 0.12s",
+                  }}>{p}</button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* input */}
+        <div style={{
+          padding: "10px 18px 16px",
+          borderTop: "1px solid #1e2535",
+          display: "flex", gap: 8, flexShrink: 0,
+        }}>
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+            placeholder="Ask anything about Itô–Doeblin… (Enter to send, Shift+Enter for new line)"
+            rows={2}
+            style={{
+              flex: 1, background: "#141824",
+              border: "1px solid #1e2535",
+              color: "#c8d4e0", fontFamily: "monospace", fontSize: 12,
+              padding: "8px 12px", borderRadius: 2, resize: "none",
+              lineHeight: 1.5, transition: "border-color 0.15s",
+            }}
+            onFocus={e => e.target.style.borderColor = "#38bdf8"}
+            onBlur={e => e.target.style.borderColor = "#1e2535"}
+          />
+          <button onClick={() => send()} disabled={loading || !input.trim()}
+            style={{
+              background: loading || !input.trim() ? "#1e2535" : "#38bdf8",
+              border: "none", width: 40, cursor: loading ? "not-allowed" : "pointer",
+              borderRadius: 2, color: loading || !input.trim() ? "#4a5568" : "#0f1117",
+              fontSize: 18, transition: "all 0.15s", alignSelf: "stretch",
+            }}>↑</button>
+        </div>
+      </div>
+    </div>
+  );
+}
